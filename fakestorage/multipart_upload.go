@@ -98,6 +98,13 @@ func (s *Server) initiateMultipartUpload(r *http.Request) xmlResponse {
 	vars := unescapeMuxVars(mux.Vars(r))
 	bucketName := vars["bucketName"]
 	objectName := vars["objectName"]
+	if _, err := s.backend.GetBucket(bucketName); err != nil {
+		return xmlResponse{
+			status:       http.StatusNotFound,
+			errorCode:    "NoSuchBucket",
+			errorMessage: "The specified bucket does not exist.",
+		}
+	}
 	uploadID, err := generateUploadID()
 	if err != nil {
 		return xmlResponse{errorMessage: err.Error()}
