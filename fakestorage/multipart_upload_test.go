@@ -13,7 +13,7 @@ import (
 )
 
 func TestInitiateMultipartUpload(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -82,7 +82,7 @@ func TestInitiateMultipartUpload(t *testing.T) {
 }
 
 func TestInitiateMultipartUploadSameObject(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -109,7 +109,7 @@ func TestInitiateMultipartUploadSameObject(t *testing.T) {
 }
 
 func TestInitiateMultipartUploadCustomMetadata(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -147,7 +147,7 @@ func strToReadCloser(str string) io.ReadCloser {
 }
 
 func TestUploadObjectPart(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -196,7 +196,7 @@ func TestUploadObjectPart(t *testing.T) {
 }
 
 func TestAbortMultipartUpload(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -229,7 +229,7 @@ func TestAbortMultipartUpload(t *testing.T) {
 }
 
 func TestListMultipartUploads(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -262,7 +262,7 @@ func TestListMultipartUploads(t *testing.T) {
 }
 
 func TestListObjectParts(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -303,7 +303,7 @@ func TestListObjectParts(t *testing.T) {
 }
 
 func TestCompleteMultipartUpload(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -354,7 +354,7 @@ func TestCompleteMultipartUpload(t *testing.T) {
 }
 
 func TestListObjectPartsPagination(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -514,7 +514,7 @@ func TestListObjectPartsPagination(t *testing.T) {
 }
 
 func TestUploadObjectPartValidation(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -581,7 +581,7 @@ func TestUploadObjectPartValidation(t *testing.T) {
 }
 
 func TestUploadObjectPartSizeValidation(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -664,7 +664,7 @@ func TestValidateUploadObjectPartFunction(t *testing.T) {
 }
 
 func TestLargeMultipartUploadAndDownload(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -789,7 +789,7 @@ func TestLargeMultipartUploadAndDownload(t *testing.T) {
 }
 
 func TestListMultipartUploadsQueryParameters(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -899,7 +899,7 @@ func TestListMultipartUploadsQueryParameters(t *testing.T) {
 }
 
 func TestListMultipartUploadsPagination(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -973,7 +973,7 @@ func TestListMultipartUploadsPagination(t *testing.T) {
 }
 
 func TestListMultipartUploadsSpecialCharacters(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -1009,7 +1009,7 @@ func TestListMultipartUploadsSpecialCharacters(t *testing.T) {
 }
 
 func TestListMultipartUploadsEmptyResults(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 	client := server.HTTPClient()
 
@@ -1036,7 +1036,7 @@ func TestListMultipartUploadsEmptyResults(t *testing.T) {
 }
 
 func TestListMultipartUploadsXMLResponse(t *testing.T) {
-	server := NewServer(nil)
+	server := newMultipartTestServer()
 	defer server.Stop()
 
 	// Create the bucket first
@@ -1120,4 +1120,14 @@ func TestListMultipartUploadsXMLResponse(t *testing.T) {
 	if resp.Delimiter != "/" {
 		t.Errorf("Expected Delimiter '/', got '%s'", resp.Delimiter)
 	}
+}
+
+// newMultipartTestServer returns a server with the buckets these tests use;
+// an upload can only be initiated in an existing bucket.
+func newMultipartTestServer() *Server {
+	server := NewServer(nil)
+	for _, name := range []string{"test-bucket", "other-bucket", "empty-bucket"} {
+		server.CreateBucketWithOpts(CreateBucketOpts{Name: name})
+	}
+	return server
 }

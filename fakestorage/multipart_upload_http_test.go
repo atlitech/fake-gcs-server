@@ -354,3 +354,13 @@ func TestUploadObjectPartETagIsQuotedHexMD5(t *testing.T) {
 		t.Errorf("listed ETag %+v (%v), want %s", result.Parts, err, etag)
 	}
 }
+
+func TestInitiateMultipartUploadUnknownBucket(t *testing.T) {
+	server := NewServer(nil)
+	defer server.Stop()
+
+	resp := mpuDo(t, server, http.MethodPost, "/no-bucket/object?uploads", nil, nil)
+	if resp.status != http.StatusNotFound || mpuErrorCode(t, resp) != "NoSuchBucket" {
+		t.Errorf("got %d %s, want 404 NoSuchBucket", resp.status, resp.body)
+	}
+}
