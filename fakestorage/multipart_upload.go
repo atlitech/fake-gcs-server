@@ -111,16 +111,6 @@ func formatCRC32C(crc32c uint32) string {
 	return crc32Str
 }
 
-func timeFromRequest(r *http.Request) (time.Time, error) {
-	dateStr := r.Header.Get("Date")
-	date, err := time.Parse(time.RFC1123, dateStr)
-	if err != nil {
-		return time.Time{}, err
-	}
-
-	return date, nil
-}
-
 func validateUploadObjectPartHashes(r *http.Request, crc32c string, md5 string) *xmlResponse {
 	if r.Header.Get("Content-MD5") != "" && r.Header.Get("Content-MD5") != md5 {
 		return &xmlResponse{
@@ -250,21 +240,13 @@ func (s *Server) uploadObjectPart(r *http.Request) xmlResponse {
 		return *hashResp
 	}
 
-	lastModified, err := timeFromRequest(r)
-	if err != nil {
-		return xmlResponse{
-			status:       http.StatusBadRequest,
-			errorMessage: fmt.Sprintf("failed to parse date: %s", err),
-		}
-	}
-
 	part := objectPart{
 		PartNumber:   partNumber,
 		Content:      partBody,
 		Etag:         etag,
 		Size:         partSize,
 		CRC32C:       crc32c,
-		LastModified: lastModified,
+		LastModified: time.Now(),
 	}
 	mpu.parts[partNumber] = part
 
