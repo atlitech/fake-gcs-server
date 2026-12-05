@@ -53,7 +53,7 @@ type multipartUpload struct {
 }
 
 type initiateMultipartUploadResult struct {
-	XMLName  xml.Name `xml:"InitiateMultipartUploadResult"`
+	XMLName  xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ InitiateMultipartUploadResult"`
 	Bucket   string   `xml:"Bucket"`
 	Key      string   `xml:"Key"`
 	UploadID string   `xml:"UploadId"`
@@ -77,6 +77,7 @@ func (s *Server) initiateMultipartUpload(r *http.Request) xmlResponse {
 		if len(r.Header[key]) != 1 {
 			return xmlResponse{
 				status:       http.StatusBadRequest,
+				errorCode:    "InvalidArgument",
 				errorMessage: fmt.Sprintf("unexpected number of metadata values for key: %s", metakey),
 			}
 		}
@@ -114,16 +115,16 @@ func formatCRC32C(crc32c uint32) string {
 func validateUploadObjectPartHashes(r *http.Request, crc32c string, md5 string) *xmlResponse {
 	if r.Header.Get("Content-MD5") != "" && r.Header.Get("Content-MD5") != md5 {
 		return &xmlResponse{
-			status:       http.StatusBadRequest,
-			errorMessage: "BadDigest",
+			status:    http.StatusBadRequest,
+			errorCode: "BadDigest",
 		}
 	}
 	hashes := r.Header["X-Goog-Hash"]
 	for _, hash := range hashes {
 		if !strings.HasPrefix(hash, "md5=") && !strings.HasPrefix(hash, "crc32c=") {
 			return &xmlResponse{
-				status:       http.StatusBadRequest,
-				errorMessage: "InvalidDigest",
+				status:    http.StatusBadRequest,
+				errorCode: "InvalidDigest",
 			}
 		}
 		if strings.HasPrefix(hash, "md5=") && strings.TrimPrefix(hash, "md5=") == md5 {
@@ -133,8 +134,8 @@ func validateUploadObjectPartHashes(r *http.Request, crc32c string, md5 string) 
 			continue
 		}
 		return &xmlResponse{
-			status:       http.StatusBadRequest,
-			errorMessage: "BadDigest",
+			status:    http.StatusBadRequest,
+			errorCode: "BadDigest",
 		}
 	}
 
@@ -145,16 +146,16 @@ func validateUploadObjectPart(r *http.Request, partNumber int, partSize int64) *
 	// Validate part number range
 	if partNumber < minAllowedPartNumber || partNumber > maxAllowedPartNumber {
 		return &xmlResponse{
-			status:       http.StatusBadRequest,
-			errorMessage: "InvalidPartNumber",
+			status:    http.StatusBadRequest,
+			errorCode: "InvalidPartNumber",
 		}
 	}
 
 	// Validate maximum part size
 	if partSize > maxAllowedPartSize {
 		return &xmlResponse{
-			status:       http.StatusBadRequest,
-			errorMessage: "EntityTooLarge",
+			status:    http.StatusBadRequest,
+			errorCode: "EntityTooLarge",
 		}
 	}
 
@@ -163,24 +164,24 @@ func validateUploadObjectPart(r *http.Request, partNumber int, partSize int64) *
 		contentLength, err := strconv.ParseInt(contentLengthHeader, 10, 64)
 		if err != nil {
 			return &xmlResponse{
-				status:       http.StatusBadRequest,
-				errorMessage: "InvalidHeader",
+				status:    http.StatusBadRequest,
+				errorCode: "InvalidHeader",
 			}
 		}
 
 		// Content-Length should match the actual part size
 		if contentLength != partSize {
 			return &xmlResponse{
-				status:       http.StatusBadRequest,
-				errorMessage: "ContentLengthMismatch",
+				status:    http.StatusBadRequest,
+				errorCode: "ContentLengthMismatch",
 			}
 		}
 
 		// Apply the same size limits to Content-Length
 		if contentLength > maxAllowedPartSize {
 			return &xmlResponse{
-				status:       http.StatusBadRequest,
-				errorMessage: "EntityTooLarge",
+				status:    http.StatusBadRequest,
+				errorCode: "EntityTooLarge",
 			}
 		}
 	}
@@ -198,7 +199,8 @@ func (s *Server) uploadObjectPart(r *http.Request) xmlResponse {
 	if err != nil {
 		return xmlResponse{
 			status:       http.StatusBadRequest,
-			errorMessage: fmt.Sprintf("bad partNumber: %v", partNumber),
+			errorCode:    "InvalidArgument",
+			errorMessage: fmt.Sprintf("bad partNumber: %q", vars["partNumber"]),
 		}
 	}
 
@@ -206,8 +208,8 @@ func (s *Server) uploadObjectPart(r *http.Request) xmlResponse {
 	val, ok := s.mpus.Load(uploadID)
 	if !ok {
 		return xmlResponse{
-			status:       http.StatusNotFound,
-			errorMessage: "NoSuchUpload",
+			status:    http.StatusNotFound,
+			errorCode: "NoSuchUpload",
 		}
 	}
 	mpu := val.(*multipartUpload)
@@ -267,24 +269,24 @@ func validateCompletePartSizeAndNum(partSize int64, partNumber int, isLastPart b
 	// Validate part number range
 	if partNumber < minAllowedPartNumber || partNumber > maxAllowedPartNumber {
 		return &xmlResponse{
-			status:       http.StatusBadRequest,
-			errorMessage: "InvalidPartNumber",
+			status:    http.StatusBadRequest,
+			errorCode: "InvalidPartNumber",
 		}
 	}
 
 	// Validate maximum part size
 	if partSize > maxAllowedPartSize {
 		return &xmlResponse{
-			status:       http.StatusBadRequest,
-			errorMessage: "EntityTooLarge",
+			status:    http.StatusBadRequest,
+			errorCode: "EntityTooLarge",
 		}
 	}
 
 	// Validate minimum part size (except for the last part)
 	if !isLastPart && partSize < minAllowedPartSize {
 		return &xmlResponse{
-			status:       http.StatusBadRequest,
-			errorMessage: "InvalidArgument",
+			status:    http.StatusBadRequest,
+			errorCode: "InvalidArgument",
 		}
 	}
 
@@ -295,21 +297,21 @@ func validateCompleteMultipartUploadRequest(s *Server, uploadID string, bucketNa
 	val, ok := s.mpus.LoadAndDelete(uploadID)
 	if !ok {
 		return nil, nil, &xmlResponse{
-			status:       http.StatusNotFound,
-			errorMessage: "NoSuchUpload",
+			status:    http.StatusNotFound,
+			errorCode: "NoSuchUpload",
 		}
 	}
 	mpu := val.(*multipartUpload)
 	if mpu.BucketName != bucketName {
 		return nil, nil, &xmlResponse{
-			status:       http.StatusBadRequest,
-			errorMessage: "NoSuchUpload",
+			status:    http.StatusBadRequest,
+			errorCode: "NoSuchUpload",
 		}
 	}
 	if mpu.Name != objectName {
 		return nil, nil, &xmlResponse{
-			status:       http.StatusBadRequest,
-			errorMessage: "NoSuchUpload",
+			status:    http.StatusBadRequest,
+			errorCode: "NoSuchUpload",
 		}
 	}
 
@@ -325,6 +327,7 @@ func validateCompleteMultipartUploadRequest(s *Server, uploadID string, bucketNa
 	if err != nil {
 		return nil, nil, &xmlResponse{
 			status:       http.StatusBadRequest,
+			errorCode:    "MalformedXML",
 			errorMessage: fmt.Sprintf("failed to parse request body: %s", err),
 		}
 	}
@@ -332,8 +335,8 @@ func validateCompleteMultipartUploadRequest(s *Server, uploadID string, bucketNa
 	// Validate that all requested parts exist and ETags match
 	if len(request.Parts) == 0 {
 		return nil, nil, &xmlResponse{
-			status:       http.StatusBadRequest,
-			errorMessage: "MalformedXML",
+			status:    http.StatusBadRequest,
+			errorCode: "MalformedXML",
 		}
 	}
 
@@ -341,8 +344,8 @@ func validateCompleteMultipartUploadRequest(s *Server, uploadID string, bucketNa
 	for i := 1; i < len(request.Parts); i++ {
 		if request.Parts[i].PartNumber <= request.Parts[i-1].PartNumber {
 			return nil, nil, &xmlResponse{
-				status:       http.StatusBadRequest,
-				errorMessage: "InvalidPartOrder",
+				status:    http.StatusBadRequest,
+				errorCode: "InvalidPartOrder",
 			}
 		}
 	}
@@ -360,16 +363,16 @@ func validateCompleteMultipartUploadRequest(s *Server, uploadID string, bucketNa
 		storedPart, exists := mpu.parts[requestedPart.PartNumber]
 		if !exists {
 			return nil, nil, &xmlResponse{
-				status:       http.StatusBadRequest,
-				errorMessage: "InvalidPart",
+				status:    http.StatusBadRequest,
+				errorCode: "InvalidPart",
 			}
 		}
 
 		// Validate ETag matches (if not wildcard "*")
 		if requestedPart.Etag != "*" && requestedPart.Etag != storedPart.Etag {
 			return nil, nil, &xmlResponse{
-				status:       http.StatusBadRequest,
-				errorMessage: "InvalidPart",
+				status:    http.StatusBadRequest,
+				errorCode: "InvalidPart",
 			}
 		}
 
@@ -392,7 +395,7 @@ type completeMultipartUploadRequest struct {
 }
 
 type completeMultipartUploadResult struct {
-	XMLName  xml.Name `xml:"CompleteMultipartUploadResult"`
+	XMLName  xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ CompleteMultipartUploadResult"`
 	Location string   `xml:"Location"`
 	Bucket   string   `xml:"Bucket"`
 	Key      string   `xml:"Key"`
@@ -542,7 +545,8 @@ func (s *Server) abortMultipartUpload(r *http.Request) xmlResponse {
 	_, ok := s.mpus.LoadAndDelete(uploadID)
 	if !ok {
 		return xmlResponse{
-			status: http.StatusNotFound,
+			status:    http.StatusNotFound,
+			errorCode: "NoSuchUpload",
 		}
 	}
 	return xmlResponse{
@@ -559,7 +563,7 @@ type listUpload struct {
 }
 
 type listMultipartUploadsResult struct {
-	XMLName            xml.Name     `xml:"ListMultipartUploadsResult"`
+	XMLName            xml.Name     `xml:"http://s3.amazonaws.com/doc/2006-03-01/ ListMultipartUploadsResult"`
 	Bucket             string       `xml:"Bucket"`
 	KeyMarker          string       `xml:"KeyMarker"`
 	UploadIDMarker     string       `xml:"UploadIdMarker"`
@@ -724,7 +728,7 @@ type listObjectPartsPart struct {
 }
 
 type listObjectPartsResult struct {
-	XMLName              xml.Name              `xml:"ListPartsResult"`
+	XMLName              xml.Name              `xml:"http://s3.amazonaws.com/doc/2006-03-01/ ListPartsResult"`
 	Bucket               string                `xml:"Bucket"`
 	Key                  string                `xml:"Key"`
 	UploadID             string                `xml:"UploadId"`
@@ -744,14 +748,15 @@ func (s *Server) listObjectParts(r *http.Request) xmlResponse {
 	val, ok := s.mpus.Load(uploadID)
 	if !ok {
 		return xmlResponse{
-			status: http.StatusNotFound,
+			status:    http.StatusNotFound,
+			errorCode: "NoSuchUpload",
 		}
 	}
 	mpu := val.(*multipartUpload)
 	if mpu.BucketName != bucketName {
 		return xmlResponse{
-			status:       http.StatusBadRequest,
-			errorMessage: "bucket name mismatch",
+			status:    http.StatusNotFound,
+			errorCode: "NoSuchUpload",
 		}
 	}
 
