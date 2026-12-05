@@ -210,3 +210,38 @@ func TestMultipartUploadIDIsBoundToItsObject(t *testing.T) {
 		t.Errorf("upload changed: %d %s", list.status, list.body)
 	}
 }
+
+func TestCompleteMultipartUploadRefusalKeepsUpload(t *testing.T) {
+	server := NewServer([]Object{{ObjectAttrs: ObjectAttrs{BucketName: "bucket", Name: "seed"}}})
+	defer server.Stop()
+
+	uploadID := mpuInitiate(t, server, "bucket", "a/b/object", nil)
+	staleETag := mpuPutPart(t, server, "bucket", "a/b/object", uploadID, 1, []byte("first"))
+	currentETag := mpuPutPart(t, server, "bucket", "a/b/object", uploadID, 1, []byte("second"))
+	if staleETag == currentETag {
+		t.Fatal("re-staging a part with other bytes kept its ETag")
+	}
+
+	path := "/bucket/a/b/object?uploadId=" + uploadID
+	resp := mpuDo(t, server, http.MethodPost, path, mpuCompleteBody(staleETag), nil)
+	if resp.status != http.StatusBadRequest || mpuErrorCode(t, resp) != "InvalidPart" {
+		t.Fatalf("complete with a stale ETag: got %d %s, want 400 InvalidPart", resp.status, resp.body)
+	}
+	if _, err := server.GetObject("bucket", "a/b/object"); err == nil {
+		t.Error("a refused completion created the object")
+	}
+
+	resp = mpuDo(t, server, http.MethodPost, path, mpuCompleteBody(currentETag), nil)
+	if resp.status != http.StatusOK {
+		t.Fatalf("complete after a refusal: got %d %s", resp.status, resp.body)
+	}
+	obj, err := server.GetObject("bucket", "a/b/object")
+	if err != nil || string(obj.Content) != "second" {
+		t.Errorf("committed object: %v %q, want %q", err, obj.Content, "second")
+	}
+
+	resp = mpuDo(t, server, http.MethodPost, path, mpuCompleteBody(currentETag), nil)
+	if resp.status != http.StatusNotFound {
+		t.Errorf("second completion: got %d, want 404", resp.status)
+	}
+}
