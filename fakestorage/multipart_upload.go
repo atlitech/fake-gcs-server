@@ -269,7 +269,8 @@ func (s *Server) uploadObjectPart(r *http.Request) xmlResponse {
 
 	partMD5 := md5Writer.Sum(nil)
 	partMD5Str := base64.StdEncoding.EncodeToString(partMD5[:])
-	etag := fmt.Sprintf("\"%s\"", partMD5Str)
+	// Part ETags are the quoted hex MD5 of the part, as in Cloud Storage.
+	etag := fmt.Sprintf("%q", hex.EncodeToString(partMD5))
 	crc32c := crcWriter.Sum32()
 	crc32Str := formatCRC32C(crc32c)
 
