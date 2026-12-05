@@ -60,13 +60,17 @@ type multipartUpload struct {
 }
 
 // lockMultipartUpload returns the upload with its lock held, or nil when no
-// such upload is in progress.
-func (s *Server) lockMultipartUpload(uploadID string) *multipartUpload {
+// such upload is in progress for that object. An upload ID is only valid on
+// the object it was initiated for.
+func (s *Server) lockMultipartUpload(uploadID, bucketName, objectName string) *multipartUpload {
 	val, ok := s.mpus.Load(uploadID)
 	if !ok {
 		return nil
 	}
 	mpu := val.(*multipartUpload)
+	if mpu.BucketName != bucketName || mpu.Name != objectName {
+		return nil
+	}
 	mpu.mu.Lock()
 	if mpu.done {
 		mpu.mu.Unlock()
@@ -272,7 +276,7 @@ func (s *Server) uploadObjectPart(r *http.Request) xmlResponse {
 		CRC32C:       crc32c,
 		LastModified: time.Now(),
 	}
-	mpu := s.lockMultipartUpload(uploadID)
+	mpu := s.lockMultipartUpload(uploadID, vars["bucketName"], vars["objectName"])
 	if mpu == nil {
 		return noSuchUpload()
 	}
@@ -322,20 +326,7 @@ func validateCompletePartSizeAndNum(partSize int64, partNumber int, isLastPart b
 
 // validateCompleteMultipartUploadRequest checks a completion request against
 // mpu, whose lock the caller holds.
-func validateCompleteMultipartUploadRequest(mpu *multipartUpload, bucketName string, objectName string, r *http.Request) (*completeMultipartUploadRequest, *xmlResponse) {
-	if mpu.BucketName != bucketName {
-		return nil, &xmlResponse{
-			status:    http.StatusBadRequest,
-			errorCode: "NoSuchUpload",
-		}
-	}
-	if mpu.Name != objectName {
-		return nil, &xmlResponse{
-			status:    http.StatusBadRequest,
-			errorCode: "NoSuchUpload",
-		}
-	}
-
+func validateCompleteMultipartUploadRequest(mpu *multipartUpload, r *http.Request) (*completeMultipartUploadRequest, *xmlResponse) {
 	request := completeMultipartUploadRequest{}
 	bodyBytes, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -510,7 +501,7 @@ func (s *Server) completeMultipartUpload(r *http.Request) xmlResponse {
 	objectName := vars["objectName"]
 	uploadID := vars["uploadId"]
 
-	mpu := s.lockMultipartUpload(uploadID)
+	mpu := s.lockMultipartUpload(uploadID, bucketName, objectName)
 	if mpu == nil {
 		return noSuchUpload()
 	}
@@ -519,7 +510,7 @@ func (s *Server) completeMultipartUpload(r *http.Request) xmlResponse {
 	mpu.done = true
 	s.mpus.Delete(uploadID)
 
-	request, xr := validateCompleteMultipartUploadRequest(mpu, bucketName, objectName, r)
+	request, xr := validateCompleteMultipartUploadRequest(mpu, r)
 	if xr != nil {
 		return *xr
 	}
@@ -572,7 +563,7 @@ func (s *Server) abortMultipartUpload(r *http.Request) xmlResponse {
 	vars := unescapeMuxVars(mux.Vars(r))
 	uploadID := vars["uploadId"]
 
-	mpu := s.lockMultipartUpload(uploadID)
+	mpu := s.lockMultipartUpload(uploadID, vars["bucketName"], vars["objectName"])
 	if mpu == nil {
 		return noSuchUpload()
 	}
@@ -776,17 +767,11 @@ func (s *Server) listObjectParts(r *http.Request) xmlResponse {
 	bucketName := vars["bucketName"]
 	uploadID := vars["uploadId"]
 
-	mpu := s.lockMultipartUpload(uploadID)
+	mpu := s.lockMultipartUpload(uploadID, bucketName, vars["objectName"])
 	if mpu == nil {
 		return noSuchUpload()
 	}
 	defer mpu.mu.Unlock()
-	if mpu.BucketName != bucketName {
-		return xmlResponse{
-			status:    http.StatusNotFound,
-			errorCode: "NoSuchUpload",
-		}
-	}
 
 	// Parse query parameters
 	query := r.URL.Query()
