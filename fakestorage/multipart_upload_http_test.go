@@ -290,3 +290,46 @@ func TestCompleteMultipartUploadCreatesNewGeneration(t *testing.T) {
 		}
 	}
 }
+
+func TestListObjectPartsPagesThroughEveryPart(t *testing.T) {
+	server := NewServer([]Object{{ObjectAttrs: ObjectAttrs{BucketName: "bucket", Name: "seed"}}})
+	defer server.Stop()
+
+	uploadID := mpuInitiate(t, server, "bucket", "a/b/object", nil)
+	for _, partNumber := range []int{5, 1, 3, 2, 4} {
+		mpuPutPart(t, server, "bucket", "a/b/object", uploadID, partNumber, []byte("part"))
+	}
+
+	var listed []int
+	marker := ""
+	for page := 0; page < 10; page++ {
+		path := "/bucket/a/b/object?max-parts=2&uploadId=" + uploadID
+		if marker != "" {
+			path += "&part-number-marker=" + marker
+		}
+		resp := mpuDo(t, server, http.MethodGet, path, nil, nil)
+		var result struct {
+			IsTruncated          bool   `xml:"IsTruncated"`
+			NextPartNumberMarker string `xml:"NextPartNumberMarker"`
+			Parts                []struct {
+				PartNumber int `xml:"PartNumber"`
+			} `xml:"Part"`
+		}
+		if err := xml.Unmarshal(resp.body, &result); err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range result.Parts {
+			listed = append(listed, part.PartNumber)
+		}
+		if !result.IsTruncated {
+			if result.NextPartNumberMarker != "" {
+				t.Errorf("last page names NextPartNumberMarker %q", result.NextPartNumberMarker)
+			}
+			break
+		}
+		marker = result.NextPartNumberMarker
+	}
+	if fmt.Sprint(listed) != "[1 2 3 4 5]" {
+		t.Errorf("paging listed parts %v, want [1 2 3 4 5]", listed)
+	}
+}
