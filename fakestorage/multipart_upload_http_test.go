@@ -245,3 +245,48 @@ func TestCompleteMultipartUploadRefusalKeepsUpload(t *testing.T) {
 		t.Errorf("second completion: got %d, want 404", resp.status)
 	}
 }
+
+func TestCompleteMultipartUploadCreatesNewGeneration(t *testing.T) {
+	server := NewServer(nil)
+	defer server.Stop()
+	server.CreateBucketWithOpts(CreateBucketOpts{Name: "bucket", VersioningEnabled: true})
+	server.CreateObject(Object{ObjectAttrs: ObjectAttrs{BucketName: "bucket", Name: "a/b/object", ContentType: "text/plain"}, Content: []byte("old")})
+	old, err := server.GetObject("bucket", "a/b/object")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	generations := map[int64]string{old.Generation: "old"}
+	for _, content := range []string{"new-1", "new-2"} {
+		uploadID := mpuInitiate(t, server, "bucket", "a/b/object", map[string]string{"Content-Type": "video/mp4"})
+		etag := mpuPutPart(t, server, "bucket", "a/b/object", uploadID, 1, []byte(content))
+		resp := mpuDo(t, server, http.MethodPost, "/bucket/a/b/object?uploadId="+uploadID, mpuCompleteBody(etag), nil)
+		if resp.status != http.StatusOK {
+			t.Fatalf("complete: got %d %s", resp.status, resp.body)
+		}
+		live, err := server.GetObject("bucket", "a/b/object")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resp.header.Get("X-Goog-Generation"); got != fmt.Sprint(live.Generation) {
+			t.Errorf("x-goog-generation %q, want the live generation %d", got, live.Generation)
+		}
+		if _, seen := generations[live.Generation]; seen {
+			t.Errorf("completion reused generation %d", live.Generation)
+		}
+		generations[live.Generation] = content
+		if live.ContentType != "video/mp4" {
+			t.Errorf("content type %q, want the one given at initiation", live.ContentType)
+		}
+		if live.Crc32c == "" {
+			t.Error("completed object has no CRC32C")
+		}
+	}
+
+	for generation, content := range generations {
+		obj, err := server.GetObjectWithGeneration("bucket", "a/b/object", generation)
+		if err != nil || string(obj.Content) != content {
+			t.Errorf("generation %d: %v %q, want %q", generation, err, obj.Content, content)
+		}
+	}
+}
