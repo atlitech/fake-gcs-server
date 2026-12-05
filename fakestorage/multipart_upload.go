@@ -506,9 +506,6 @@ func (s *Server) completeMultipartUpload(r *http.Request) xmlResponse {
 		return noSuchUpload()
 	}
 	defer mpu.mu.Unlock()
-	// Any completion attempt ends the upload.
-	mpu.done = true
-	s.mpus.Delete(uploadID)
 
 	request, xr := validateCompleteMultipartUploadRequest(mpu, r)
 	if xr != nil {
@@ -538,6 +535,11 @@ func (s *Server) completeMultipartUpload(r *http.Request) xmlResponse {
 			errorMessage: fmt.Sprintf("failed to create final object: %s", err),
 		}
 	}
+	// Only a successful completion ends the upload; a refused one can be
+	// retried with corrected parts.
+	mpu.done = true
+	mpu.parts = nil
+	s.mpus.Delete(uploadID)
 
 	// Create the response
 	result := completeMultipartUploadResult{
