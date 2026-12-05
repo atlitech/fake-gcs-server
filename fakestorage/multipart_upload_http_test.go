@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -146,5 +147,32 @@ func TestUploadObjectPartWithoutDateHeader(t *testing.T) {
 	// Browsers and most HTTP clients never send Date; signed URLs carry X-Goog-Date instead.
 	if etag := mpuPutPart(t, server, "bucket", "a/b/object", uploadID, 1, []byte("part")); etag == "" {
 		t.Error("upload part: no ETag in response")
+	}
+}
+
+func TestMultipartUploadConcurrentParts(t *testing.T) {
+	server := NewServer([]Object{{ObjectAttrs: ObjectAttrs{BucketName: "bucket", Name: "seed"}}})
+	defer server.Stop()
+
+	uploadID := mpuInitiate(t, server, "bucket", "a/b/object", nil)
+	const parts = 32
+	var wg sync.WaitGroup
+	for i := 1; i <= parts; i++ {
+		wg.Add(1)
+		go func(partNumber int) {
+			defer wg.Done()
+			path := fmt.Sprintf("/bucket/a/b/object?partNumber=%d&uploadId=%s", partNumber, uploadID)
+			mpuDo(t, server, http.MethodPut, path, []byte("part"), nil)
+		}(i)
+	}
+	// Listing while parts arrive must not race with them.
+	for range 4 {
+		mpuDo(t, server, http.MethodGet, "/bucket/a/b/object?uploadId="+uploadID, nil, nil)
+	}
+	wg.Wait()
+
+	list := mpuDo(t, server, http.MethodGet, "/bucket/a/b/object?uploadId="+uploadID, nil, nil)
+	if got := strings.Count(string(list.body), "<Part>"); got != parts {
+		t.Errorf("got %d parts listed, want %d", got, parts)
 	}
 }

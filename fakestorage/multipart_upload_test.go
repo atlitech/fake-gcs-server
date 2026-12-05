@@ -223,7 +223,7 @@ func TestAbortMultipartUpload(t *testing.T) {
 	}
 
 	err = mpuc.AbortMultipartUpload(ctx, abortReq)
-	if err == nil || !strings.Contains(err.Error(), "Not Found") {
+	if err == nil || !strings.Contains(err.Error(), "NoSuchUpload") {
 		t.Fatalf("Abort should fail if the upload id does not exist")
 	}
 }
