@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fsouza/fake-gcs-server/internal/backend"
@@ -48,8 +49,38 @@ type objectPart struct {
 
 type multipartUpload struct {
 	ObjectAttrs
-	parts     map[int]objectPart
 	initiated time.Time
+
+	// mu guards parts and done. Completion holds it while it builds the
+	// object, so a part cannot change under it.
+	mu    sync.Mutex
+	parts map[int]objectPart
+	// done is set once the upload is completed or aborted.
+	done bool
+}
+
+// lockMultipartUpload returns the upload with its lock held, or nil when no
+// such upload is in progress.
+func (s *Server) lockMultipartUpload(uploadID string) *multipartUpload {
+	val, ok := s.mpus.Load(uploadID)
+	if !ok {
+		return nil
+	}
+	mpu := val.(*multipartUpload)
+	mpu.mu.Lock()
+	if mpu.done {
+		mpu.mu.Unlock()
+		return nil
+	}
+	return mpu
+}
+
+func noSuchUpload() xmlResponse {
+	return xmlResponse{
+		status:       http.StatusNotFound,
+		errorCode:    "NoSuchUpload",
+		errorMessage: "The requested upload was not found.",
+	}
 }
 
 type initiateMultipartUploadResult struct {
@@ -204,15 +235,6 @@ func (s *Server) uploadObjectPart(r *http.Request) xmlResponse {
 		}
 	}
 
-	// Save the part upload to the server.
-	val, ok := s.mpus.Load(uploadID)
-	if !ok {
-		return xmlResponse{
-			status:    http.StatusNotFound,
-			errorCode: "NoSuchUpload",
-		}
-	}
-	mpu := val.(*multipartUpload)
 	// Calculate hashes.
 	md5Writer := md5.New()
 	crcWriter := crc32.New(crc32.MakeTable(crc32.Castagnoli))
@@ -250,7 +272,12 @@ func (s *Server) uploadObjectPart(r *http.Request) xmlResponse {
 		CRC32C:       crc32c,
 		LastModified: time.Now(),
 	}
+	mpu := s.lockMultipartUpload(uploadID)
+	if mpu == nil {
+		return noSuchUpload()
+	}
 	mpu.parts[partNumber] = part
+	mpu.mu.Unlock()
 
 	return xmlResponse{
 		status: http.StatusOK,
@@ -293,23 +320,17 @@ func validateCompletePartSizeAndNum(partSize int64, partNumber int, isLastPart b
 	return nil
 }
 
-func validateCompleteMultipartUploadRequest(s *Server, uploadID string, bucketName string, objectName string, r *http.Request) (*multipartUpload, *completeMultipartUploadRequest, *xmlResponse) {
-	val, ok := s.mpus.LoadAndDelete(uploadID)
-	if !ok {
-		return nil, nil, &xmlResponse{
-			status:    http.StatusNotFound,
-			errorCode: "NoSuchUpload",
-		}
-	}
-	mpu := val.(*multipartUpload)
+// validateCompleteMultipartUploadRequest checks a completion request against
+// mpu, whose lock the caller holds.
+func validateCompleteMultipartUploadRequest(mpu *multipartUpload, bucketName string, objectName string, r *http.Request) (*completeMultipartUploadRequest, *xmlResponse) {
 	if mpu.BucketName != bucketName {
-		return nil, nil, &xmlResponse{
+		return nil, &xmlResponse{
 			status:    http.StatusBadRequest,
 			errorCode: "NoSuchUpload",
 		}
 	}
 	if mpu.Name != objectName {
-		return nil, nil, &xmlResponse{
+		return nil, &xmlResponse{
 			status:    http.StatusBadRequest,
 			errorCode: "NoSuchUpload",
 		}
@@ -318,14 +339,14 @@ func validateCompleteMultipartUploadRequest(s *Server, uploadID string, bucketNa
 	request := completeMultipartUploadRequest{}
 	bodyBytes, err := io.ReadAll(r.Body)
 	if err != nil {
-		return nil, nil, &xmlResponse{
+		return nil, &xmlResponse{
 			status:       http.StatusInternalServerError,
 			errorMessage: fmt.Sprintf("failed to read request body: %s", err),
 		}
 	}
 	err = xml.Unmarshal(bodyBytes, &request)
 	if err != nil {
-		return nil, nil, &xmlResponse{
+		return nil, &xmlResponse{
 			status:       http.StatusBadRequest,
 			errorCode:    "MalformedXML",
 			errorMessage: fmt.Sprintf("failed to parse request body: %s", err),
@@ -334,7 +355,7 @@ func validateCompleteMultipartUploadRequest(s *Server, uploadID string, bucketNa
 
 	// Validate that all requested parts exist and ETags match
 	if len(request.Parts) == 0 {
-		return nil, nil, &xmlResponse{
+		return nil, &xmlResponse{
 			status:    http.StatusBadRequest,
 			errorCode: "MalformedXML",
 		}
@@ -343,7 +364,7 @@ func validateCompleteMultipartUploadRequest(s *Server, uploadID string, bucketNa
 	// Fix: Validate part order - parts must be in ascending order
 	for i := 1; i < len(request.Parts); i++ {
 		if request.Parts[i].PartNumber <= request.Parts[i-1].PartNumber {
-			return nil, nil, &xmlResponse{
+			return nil, &xmlResponse{
 				status:    http.StatusBadRequest,
 				errorCode: "InvalidPartOrder",
 			}
@@ -362,7 +383,7 @@ func validateCompleteMultipartUploadRequest(s *Server, uploadID string, bucketNa
 	for _, requestedPart := range request.Parts {
 		storedPart, exists := mpu.parts[requestedPart.PartNumber]
 		if !exists {
-			return nil, nil, &xmlResponse{
+			return nil, &xmlResponse{
 				status:    http.StatusBadRequest,
 				errorCode: "InvalidPart",
 			}
@@ -370,7 +391,7 @@ func validateCompleteMultipartUploadRequest(s *Server, uploadID string, bucketNa
 
 		// Validate ETag matches (if not wildcard "*")
 		if requestedPart.Etag != "*" && requestedPart.Etag != storedPart.Etag {
-			return nil, nil, &xmlResponse{
+			return nil, &xmlResponse{
 				status:    http.StatusBadRequest,
 				errorCode: "InvalidPart",
 			}
@@ -378,10 +399,10 @@ func validateCompleteMultipartUploadRequest(s *Server, uploadID string, bucketNa
 
 		isLastPart := requestedPart.PartNumber == maxPartNumber
 		if sizeValidationResp := validateCompletePartSizeAndNum(storedPart.Size, requestedPart.PartNumber, isLastPart); sizeValidationResp != nil {
-			return nil, nil, sizeValidationResp
+			return nil, sizeValidationResp
 		}
 	}
-	return mpu, &request, nil
+	return &request, nil
 }
 
 type completeMultipartUploadPart struct {
@@ -489,7 +510,16 @@ func (s *Server) completeMultipartUpload(r *http.Request) xmlResponse {
 	objectName := vars["objectName"]
 	uploadID := vars["uploadId"]
 
-	mpu, request, xr := validateCompleteMultipartUploadRequest(s, uploadID, bucketName, objectName, r)
+	mpu := s.lockMultipartUpload(uploadID)
+	if mpu == nil {
+		return noSuchUpload()
+	}
+	defer mpu.mu.Unlock()
+	// Any completion attempt ends the upload.
+	mpu.done = true
+	s.mpus.Delete(uploadID)
+
+	request, xr := validateCompleteMultipartUploadRequest(mpu, bucketName, objectName, r)
 	if xr != nil {
 		return *xr
 	}
@@ -542,13 +572,14 @@ func (s *Server) abortMultipartUpload(r *http.Request) xmlResponse {
 	vars := unescapeMuxVars(mux.Vars(r))
 	uploadID := vars["uploadId"]
 
-	_, ok := s.mpus.LoadAndDelete(uploadID)
-	if !ok {
-		return xmlResponse{
-			status:    http.StatusNotFound,
-			errorCode: "NoSuchUpload",
-		}
+	mpu := s.lockMultipartUpload(uploadID)
+	if mpu == nil {
+		return noSuchUpload()
 	}
+	mpu.done = true
+	mpu.parts = nil
+	s.mpus.Delete(uploadID)
+	mpu.mu.Unlock()
 	return xmlResponse{
 		status: http.StatusNoContent,
 	}
@@ -745,14 +776,11 @@ func (s *Server) listObjectParts(r *http.Request) xmlResponse {
 	bucketName := vars["bucketName"]
 	uploadID := vars["uploadId"]
 
-	val, ok := s.mpus.Load(uploadID)
-	if !ok {
-		return xmlResponse{
-			status:    http.StatusNotFound,
-			errorCode: "NoSuchUpload",
-		}
+	mpu := s.lockMultipartUpload(uploadID)
+	if mpu == nil {
+		return noSuchUpload()
 	}
-	mpu := val.(*multipartUpload)
+	defer mpu.mu.Unlock()
 	if mpu.BucketName != bucketName {
 		return xmlResponse{
 			status:    http.StatusNotFound,
