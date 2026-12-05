@@ -436,8 +436,8 @@ func TestListObjectPartsPagination(t *testing.T) {
 	if listResp.MaxParts != 2 {
 		t.Errorf("expected MaxParts to be 2, got %d", listResp.MaxParts)
 	}
-	if listResp.NextPartNumberMarker != 3 {
-		t.Errorf("expected NextPartNumberMarker to be 3, got %d", listResp.NextPartNumberMarker)
+	if listResp.NextPartNumberMarker != 2 {
+		t.Errorf("expected NextPartNumberMarker to be 2, got %d", listResp.NextPartNumberMarker)
 	}
 
 	// Test 3: List with part-number-marker=2
@@ -484,8 +484,8 @@ func TestListObjectPartsPagination(t *testing.T) {
 	if !listResp.IsTruncated {
 		t.Error("expected IsTruncated to be true with marker=1 and max-parts=2")
 	}
-	if listResp.NextPartNumberMarker != 4 {
-		t.Errorf("expected NextPartNumberMarker to be 4, got %d", listResp.NextPartNumberMarker)
+	if listResp.NextPartNumberMarker != 3 {
+		t.Errorf("expected NextPartNumberMarker to be 3, got %d", listResp.NextPartNumberMarker)
 	}
 	// Should return parts 2, 3
 	expectedPartNumbers = []int{2, 3}

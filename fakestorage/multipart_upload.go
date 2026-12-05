@@ -767,7 +767,7 @@ type listObjectPartsResult struct {
 	UploadID             string                `xml:"UploadId"`
 	StorageClass         string                `xml:"StorageClass"`
 	PartNumberMarker     int                   `xml:"PartNumberMarker"`
-	NextPartNumberMarker int                   `xml:"NextPartNumberMarker"`
+	NextPartNumberMarker int                   `xml:"NextPartNumberMarker,omitempty"`
 	MaxParts             int                   `xml:"MaxParts"`
 	IsTruncated          bool                  `xml:"IsTruncated"`
 	Parts                []listObjectPartsPart `xml:"Part"`
@@ -824,39 +824,23 @@ func (s *Server) listObjectParts(r *http.Request) xmlResponse {
 		}
 	}
 
-	// Apply pagination
+	// Apply pagination. NextPartNumberMarker is the last part in this page:
+	// the next page lists the parts after it.
 	var resultParts []listObjectPartsPart
 	isTruncated := false
 	nextPartNumberMarker := 0
-
-	for i, part := range filteredParts {
-		if i >= maxParts {
+	for _, part := range filteredParts {
+		if len(resultParts) == maxParts {
 			isTruncated = true
-			nextPartNumberMarker = part.PartNumber
+			nextPartNumberMarker = resultParts[len(resultParts)-1].PartNumber
 			break
 		}
-
 		resultParts = append(resultParts, listObjectPartsPart{
 			PartNumber:   part.PartNumber,
 			LastModified: part.LastModified,
 			ETag:         part.Etag,
 			Size:         part.Size,
 		})
-	}
-
-	// If we processed all remaining parts and there are more than maxParts total, check if truncated
-	if !isTruncated && len(filteredParts) == maxParts && len(filteredParts) < len(allParts) {
-		// Find if there are more parts after the last one we included
-		if len(resultParts) > 0 {
-			lastIncludedPartNumber := resultParts[len(resultParts)-1].PartNumber
-			for _, part := range allParts {
-				if part.PartNumber > lastIncludedPartNumber {
-					isTruncated = true
-					nextPartNumberMarker = part.PartNumber
-					break
-				}
-			}
-		}
 	}
 
 	result := listObjectPartsResult{
