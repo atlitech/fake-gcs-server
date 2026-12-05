@@ -333,3 +333,24 @@ func TestListObjectPartsPagesThroughEveryPart(t *testing.T) {
 		t.Errorf("paging listed parts %v, want [1 2 3 4 5]", listed)
 	}
 }
+
+func TestUploadObjectPartETagIsQuotedHexMD5(t *testing.T) {
+	server := NewServer([]Object{{ObjectAttrs: ObjectAttrs{BucketName: "bucket", Name: "seed"}}})
+	defer server.Stop()
+
+	uploadID := mpuInitiate(t, server, "bucket", "a/b/object", nil)
+	etag := mpuPutPart(t, server, "bucket", "a/b/object", uploadID, 1, []byte("part"))
+	// md5("part")
+	if want := `"f4c9385f1902f7334b00b9b4ecd164de"`; etag != want {
+		t.Errorf("ETag %s, want %s", etag, want)
+	}
+	list := mpuDo(t, server, http.MethodGet, "/bucket/a/b/object?uploadId="+uploadID, nil, nil)
+	var result struct {
+		Parts []struct {
+			ETag string `xml:"ETag"`
+		} `xml:"Part"`
+	}
+	if err := xml.Unmarshal(list.body, &result); err != nil || len(result.Parts) != 1 || result.Parts[0].ETag != etag {
+		t.Errorf("listed ETag %+v (%v), want %s", result.Parts, err, etag)
+	}
+}
