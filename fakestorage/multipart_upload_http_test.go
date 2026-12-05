@@ -176,3 +176,37 @@ func TestMultipartUploadConcurrentParts(t *testing.T) {
 		t.Errorf("got %d parts listed, want %d", got, parts)
 	}
 }
+
+func TestMultipartUploadIDIsBoundToItsObject(t *testing.T) {
+	server := NewServer([]Object{{ObjectAttrs: ObjectAttrs{BucketName: "bucket", Name: "a/b/other"}, Content: []byte("other")}})
+	defer server.Stop()
+
+	uploadID := mpuInitiate(t, server, "bucket", "a/b/object", nil)
+	etag := mpuPutPart(t, server, "bucket", "a/b/object", uploadID, 1, []byte("part"))
+
+	for _, tc := range []struct {
+		method string
+		query  string
+		body   []byte
+	}{
+		{http.MethodPut, "partNumber=2&uploadId=" + uploadID, []byte("x")},
+		{http.MethodGet, "uploadId=" + uploadID, nil},
+		{http.MethodPost, "uploadId=" + uploadID, mpuCompleteBody(etag)},
+		{http.MethodDelete, "uploadId=" + uploadID, nil},
+	} {
+		resp := mpuDo(t, server, tc.method, "/bucket/a/b/other?"+tc.query, tc.body, nil)
+		if resp.status != http.StatusNotFound || mpuErrorCode(t, resp) != "NoSuchUpload" {
+			t.Errorf("%s on another object: got %d %s, want 404 NoSuchUpload", tc.method, resp.status, resp.body)
+		}
+	}
+
+	obj, err := server.GetObject("bucket", "a/b/other")
+	if err != nil || string(obj.Content) != "other" {
+		t.Errorf("the other object changed: %v %q", err, obj.Content)
+	}
+	// The upload itself is untouched.
+	list := mpuDo(t, server, http.MethodGet, "/bucket/a/b/object?uploadId="+uploadID, nil, nil)
+	if list.status != http.StatusOK || strings.Count(string(list.body), "<Part>") != 1 {
+		t.Errorf("upload changed: %d %s", list.status, list.body)
+	}
+}
