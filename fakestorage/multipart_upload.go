@@ -119,11 +119,21 @@ func (s *Server) initiateMultipartUpload(r *http.Request) xmlResponse {
 		metadata[metakey] = value[0]
 	}
 
+	// The initiation fixes the completed object's metadata; parts carry none.
+	contentType := r.Header.Get("Content-Type")
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
 	s.mpus.Store(uploadID, &multipartUpload{
 		ObjectAttrs: ObjectAttrs{
-			BucketName: bucketName,
-			Name:       objectName,
-			Metadata:   metadata,
+			BucketName:         bucketName,
+			Name:               objectName,
+			ContentType:        contentType,
+			ContentEncoding:    r.Header.Get("Content-Encoding"),
+			ContentDisposition: r.Header.Get("Content-Disposition"),
+			ContentLanguage:    r.Header.Get("Content-Language"),
+			CacheControl:       r.Header.Get("Cache-Control"),
+			Metadata:           metadata,
 		},
 		parts:     make(map[int]objectPart),
 		initiated: time.Now(),
@@ -414,9 +424,9 @@ type completeMultipartUploadResult struct {
 	ETag     string   `xml:"ETag"`
 }
 
-// calculateMultipartETag calculates the ETag for a multipart upload
-// GCS uses a different format than S3 - it's not based on MD5 of individual parts
-// For compatibility, we'll create an ETag based on the combined content hash
+// calculateMultipartETag calculates the ETag of a completed multipart upload:
+// a hash over the parts' ETags followed by the part count, the shape Cloud
+// Storage documents for these objects. It is not the MD5 of the content.
 func calculateMultipartETag(parts []objectPart, partNumbers []int) string {
 	// Create a hash of all the part ETags concatenated in order
 	hasher := md5.New()
@@ -432,9 +442,7 @@ func calculateMultipartETag(parts []objectPart, partNumbers []int) string {
 		}
 	}
 	hash := hex.EncodeToString(hasher.Sum(nil))
-	// Format similar to S3 multipart ETag but without the part count suffix
-	// GCS doesn't include part count in ETag
-	return fmt.Sprintf("\"%s\"", hash)
+	return fmt.Sprintf("\"%s-%d\"", hash, len(partNumbers))
 }
 
 // assembleFinalObject creates the final object by concatenating all parts
@@ -473,23 +481,20 @@ func (s *Server) assembleFinalObject(mpu *multipartUpload, partNumbers []int) (*
 	// Calculate the final ETag
 	finalETag := calculateMultipartETag(orderedParts, partNumbers)
 
-	// Create the final object
+	// Create the final object. Generation stays zero so the backend assigns
+	// a new one, as for any other write. Cloud Storage gives these objects no
+	// MD5 hash; the backends compute one for every object, this one included.
 	now := time.Now()
+	attrs := mpu.ObjectAttrs
+	attrs.Size = totalSize
+	attrs.StorageClass = "STANDARD"
+	attrs.Crc32c = formatCRC32C(combinedCRC32C)
+	attrs.Etag = finalETag
+	attrs.Created = now
+	attrs.Updated = now
 	finalObject := &Object{
-		ObjectAttrs: ObjectAttrs{
-			BucketName:   mpu.BucketName,
-			Name:         mpu.Name,
-			Size:         totalSize,
-			ContentType:  "application/octet-stream", // Default content type
-			StorageClass: "STANDARD",
-			Crc32c:       formatCRC32C(combinedCRC32C),
-			Etag:         finalETag,
-			Created:      now,
-			Updated:      now,
-			Generation:   1,
-			Metadata:     mpu.Metadata,
-		},
-		Content: finalContent.Bytes(),
+		ObjectAttrs: attrs,
+		Content:     finalContent.Bytes(),
 	}
 
 	return finalObject, nil
@@ -528,7 +533,7 @@ func (s *Server) completeMultipartUpload(r *http.Request) xmlResponse {
 	}
 
 	// Store the final object in the backend
-	_, err = s.createObject(finalObject.StreamingObject(), backend.NoConditions{})
+	created, err := s.createObject(finalObject.StreamingObject(), backend.NoConditions{})
 	if err != nil {
 		return xmlResponse{
 			status:       http.StatusInternalServerError,
@@ -549,9 +554,13 @@ func (s *Server) completeMultipartUpload(r *http.Request) xmlResponse {
 		ETag:     finalObject.Etag,
 	}
 
+	created.Close()
+
 	// Add the x-goog-hash header as specified in documentation
 	headers := http.Header{
-		"x-goog-hash": []string{fmt.Sprintf("crc32c=%s", finalObject.Crc32c)},
+		"X-Goog-Hash":           []string{fmt.Sprintf("crc32c=%s", finalObject.Crc32c)},
+		"X-Goog-Generation":     []string{strconv.FormatInt(created.Generation, 10)},
+		"X-Goog-Metageneration": []string{"1"},
 	}
 
 	return xmlResponse{
