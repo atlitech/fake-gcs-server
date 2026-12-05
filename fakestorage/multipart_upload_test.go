@@ -634,31 +634,31 @@ func TestValidateUploadObjectPartFunction(t *testing.T) {
 	// Test 1: Valid part number and size
 	result := validateUploadObjectPart(request, 1, 1024)
 	if result != nil {
-		t.Errorf("Expected nil for valid input, got error: %s", result.errorMessage)
+		t.Errorf("Expected nil for valid input, got error: %s", result.errorCode)
 	}
 
 	// Test 2: Invalid part number (too low)
 	result = validateUploadObjectPart(request, 0, 1024)
-	if result == nil || !strings.Contains(result.errorMessage, "InvalidPartNumber") {
+	if result == nil || result.errorCode != "InvalidPartNumber" {
 		t.Errorf("Expected InvalidPartNumber error for part number 0")
 	}
 
 	// Test 3: Invalid part number (too high)
 	result = validateUploadObjectPart(request, 10001, 1024)
-	if result == nil || !strings.Contains(result.errorMessage, "InvalidPartNumber") {
+	if result == nil || result.errorCode != "InvalidPartNumber" {
 		t.Errorf("Expected InvalidPartNumber error for part number 10001")
 	}
 
 	// Test 4: Part size too large
 	result = validateUploadObjectPart(request, 1, int64(6*1024*1024*1024)) // 6GB
-	if result == nil || !strings.Contains(result.errorMessage, "EntityTooLarge") {
+	if result == nil || result.errorCode != "EntityTooLarge" {
 		t.Errorf("Expected EntityTooLarge error for oversized part")
 	}
 
 	// Test 5: Content-Length mismatch
 	request.Header.Set("Content-Length", "2048")
 	result = validateUploadObjectPart(request, 1, 1024) // Content-Length says 2048, actual is 1024
-	if result == nil || !strings.Contains(result.errorMessage, "ContentLengthMismatch") {
+	if result == nil || result.errorCode != "ContentLengthMismatch" {
 		t.Errorf("Expected ContentLengthMismatch error for mismatched Content-Length")
 	}
 }

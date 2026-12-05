@@ -17,6 +17,8 @@ import (
 // These tests drive the XML multipart API with plain HTTP requests, the way
 // a V4 signed-URL client or a raw XML API client sends them.
 
+const s3Namespace = "http://s3.amazonaws.com/doc/2006-03-01/"
+
 type mpuTestResponse struct {
 	status int
 	header http.Header
@@ -57,6 +59,9 @@ func mpuInitiate(t *testing.T, server *Server, bucket, object string, header map
 	if err := xml.Unmarshal(resp.body, &result); err != nil {
 		t.Fatal(err)
 	}
+	if result.XMLName.Space != s3Namespace {
+		t.Errorf("initiate: wrong namespace %q", result.XMLName.Space)
+	}
 	return result.UploadID
 }
 
@@ -79,6 +84,58 @@ func mpuCompleteBody(etags ...string) []byte {
 	}
 	b.WriteString("</CompleteMultipartUpload>")
 	return []byte(b.String())
+}
+
+func mpuErrorCode(t *testing.T, resp mpuTestResponse) string {
+	t.Helper()
+	var e xmlErrorResponse
+	if err := xml.Unmarshal(resp.body, &e); err != nil {
+		t.Fatalf("error body is not an XML API error: %v: %s", err, resp.body)
+	}
+	return e.Code
+}
+
+func TestMultipartUploadXMLErrorsAndNamespaces(t *testing.T) {
+	server := NewServer([]Object{{ObjectAttrs: ObjectAttrs{BucketName: "bucket", Name: "a/b/object"}, Content: []byte("existing")}})
+	defer server.Stop()
+
+	uploadID := mpuInitiate(t, server, "bucket", "a/b/object", nil)
+	etag := mpuPutPart(t, server, "bucket", "a/b/object", uploadID, 1, []byte("part"))
+
+	list := mpuDo(t, server, http.MethodGet, "/bucket/a/b/object?uploadId="+uploadID, nil, nil)
+	var parts struct {
+		XMLName xml.Name `xml:"ListPartsResult"`
+	}
+	if err := xml.Unmarshal(list.body, &parts); err != nil || parts.XMLName.Space != s3Namespace {
+		t.Errorf("list parts: wrong document or namespace: %v: %s", err, list.body)
+	}
+
+	complete := mpuDo(t, server, http.MethodPost, "/bucket/a/b/object?uploadId="+uploadID, mpuCompleteBody(etag), nil)
+	var result struct {
+		XMLName xml.Name `xml:"CompleteMultipartUploadResult"`
+	}
+	if err := xml.Unmarshal(complete.body, &result); err != nil || result.XMLName.Space != s3Namespace {
+		t.Errorf("complete: wrong document or namespace: %v: %s", err, complete.body)
+	}
+
+	for _, tc := range []struct {
+		method string
+		query  string
+		body   []byte
+	}{
+		{http.MethodPut, "partNumber=1&uploadId=unknown", []byte("x")},
+		{http.MethodGet, "uploadId=unknown", nil},
+		{http.MethodPost, "uploadId=unknown", mpuCompleteBody(etag)},
+		{http.MethodDelete, "uploadId=unknown", nil},
+	} {
+		resp := mpuDo(t, server, tc.method, "/bucket/a/b/object?"+tc.query, tc.body, nil)
+		if resp.status != http.StatusNotFound {
+			t.Errorf("%s %s: got status %d, want 404", tc.method, tc.query, resp.status)
+		}
+		if code := mpuErrorCode(t, resp); code != "NoSuchUpload" {
+			t.Errorf("%s %s: got error code %q, want NoSuchUpload", tc.method, tc.query, code)
+		}
+	}
 }
 
 func TestUploadObjectPartWithoutDateHeader(t *testing.T) {

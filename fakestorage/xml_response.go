@@ -11,6 +11,17 @@ type xmlResponse struct {
 	header       http.Header
 	data         any
 	errorMessage string
+	// errorCode, when set on an error response, renders the body in the
+	// XML API's error format (<Error><Code>...</Code>...) instead of the
+	// JSON-style error document.
+	errorCode string
+}
+
+// xmlErrorResponse is the XML API's error document.
+type xmlErrorResponse struct {
+	XMLName xml.Name `xml:"Error"`
+	Code    string   `xml:"Code"`
+	Message string   `xml:"Message"`
 }
 
 type xmlResponseBody struct {
@@ -71,7 +82,10 @@ func xmlToHTTPHandler(h xmlHandler) http.HandlerFunc {
 
 		status := resp.getStatus()
 		var data any
-		if status > 399 {
+		if status > 399 && resp.errorCode != "" {
+			body, _ := xml.Marshal(xmlErrorResponse{Code: resp.errorCode, Message: resp.getErrorMessage(status)})
+			data = append([]byte(xml.Header), body...)
+		} else if status > 399 {
 			data = newErrorResponse(status, resp.getErrorMessage(status), nil)
 		} else {
 			data = resp.data
