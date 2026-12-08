@@ -534,12 +534,38 @@ func (s *Server) signedUpload(bucketName string, r *http.Request) jsonResponse {
 		},
 		Content: notImplementedSeeker{r.Body},
 	}
-	obj, err := s.createObject(obj, backend.NoConditions{})
+	conditions, err := signedUploadConditions(r)
 	if err != nil {
+		return jsonResponse{status: http.StatusBadRequest, errorMessage: err.Error(), xmlErrorCode: "InvalidArgument"}
+	}
+	obj, err = s.createObject(obj, conditions)
+	if err != nil {
+		if err == backend.PreConditionFailed {
+			return jsonResponse{
+				status:       http.StatusPreconditionFailed,
+				errorMessage: "At least one of the pre-conditions you specified did not hold.",
+				xmlErrorCode: "PreconditionFailed",
+			}
+		}
 		return errToJsonResponse(err)
 	}
 	obj.Close()
 	return jsonResponse{data: newObjectResponse(obj.ObjectAttrs, urlhelper.GetBaseURL(r))}
+}
+
+// signedUploadConditions reads the XML API's x-goog-if-generation-match
+// header from a signed single-object PUT. A value of 0 means the object must
+// not exist yet. Without the header the write is unconditional.
+func signedUploadConditions(r *http.Request) (backend.Conditions, error) {
+	value := r.Header.Get("x-goog-if-generation-match")
+	if value == "" {
+		return backend.NoConditions{}, nil
+	}
+	gen, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("invalid x-goog-if-generation-match header %q", value)
+	}
+	return generationCondition{ifGenerationMatch: &gen}, nil
 }
 
 func getObjectACL(predefinedACL string) []storage.ACLRule {

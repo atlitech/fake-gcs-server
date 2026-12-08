@@ -2128,3 +2128,59 @@ func TestServerClientSimpleUploadIfGenerationMatch(t *testing.T) {
 		t.Fatalf("content after successful conditional write: want %q, got %q", "v4", string(obj.Content))
 	}
 }
+
+func TestServerClientSignedUploadIfGenerationMatch(t *testing.T) {
+	server := NewServer(nil)
+	defer server.Stop()
+	server.CreateBucketWithOpts(CreateBucketOpts{Name: "bucket"})
+	const path = "/bucket/guarded/object.txt?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=fake"
+	mustNotExist := map[string]string{"x-goog-if-generation-match": "0"}
+
+	first := mpuDo(t, server, http.MethodPut, path, []byte("first"), mustNotExist)
+	if first.status != http.StatusOK {
+		t.Fatalf("first conditional PUT: got status %d: %s", first.status, first.body)
+	}
+	created, err := server.GetObject("bucket", "guarded/object.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second := mpuDo(t, server, http.MethodPut, path, []byte("second"), mustNotExist)
+	if second.status != http.StatusPreconditionFailed {
+		t.Fatalf("second conditional PUT: got status %d: %s, want 412", second.status, second.body)
+	}
+	if ct := second.header.Get("Content-Type"); ct != "application/xml" {
+		t.Errorf("second conditional PUT: got Content-Type %q, want application/xml", ct)
+	}
+	if code := mpuErrorCode(t, second); code != "PreconditionFailed" {
+		t.Errorf("second conditional PUT: got error code %q, want PreconditionFailed", code)
+	}
+	kept, err := server.GetObject("bucket", "guarded/object.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(kept.Content) != "first" || kept.Generation != created.Generation {
+		t.Errorf("refused PUT changed the object: got %q generation %d, want %q generation %d",
+			kept.Content, kept.Generation, "first", created.Generation)
+	}
+
+	matching := map[string]string{"x-goog-if-generation-match": strconv.FormatInt(created.Generation, 10)}
+	if resp := mpuDo(t, server, http.MethodPut, path, []byte("matched"), matching); resp.status != http.StatusOK {
+		t.Fatalf("PUT matching the live generation: got status %d: %s", resp.status, resp.body)
+	}
+
+	unconditional := mpuDo(t, server, http.MethodPut, path, []byte("overwritten"), nil)
+	if unconditional.status != http.StatusOK {
+		t.Fatalf("unconditional PUT: got status %d: %s", unconditional.status, unconditional.body)
+	}
+	overwritten, err := server.GetObject("bucket", "guarded/object.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(overwritten.Content) != "overwritten" {
+		t.Errorf("unconditional PUT: got content %q, want %q", overwritten.Content, "overwritten")
+	}
+	if overwritten.Generation == created.Generation {
+		t.Errorf("unconditional PUT kept generation %d, want a new one", created.Generation)
+	}
+}

@@ -2,6 +2,7 @@ package fakestorage
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"net/http"
 	"os"
@@ -15,6 +16,10 @@ type jsonResponse struct {
 	header       http.Header
 	data         any
 	errorMessage string
+	// xmlErrorCode, when set on an error response, renders the body as the
+	// XML API's error document (<Error><Code>...</Code>...) instead of the
+	// JSON error model. Signed XML API requests use it for their errors.
+	xmlErrorCode string
 }
 
 type jsonHandler = func(r *http.Request) jsonResponse
@@ -30,6 +35,13 @@ func jsonToHTTPHandler(h jsonHandler) http.HandlerFunc {
 		}
 
 		status := resp.getStatus()
+		if status > 399 && resp.xmlErrorCode != "" {
+			body, _ := xml.Marshal(xmlErrorResponse{Code: resp.xmlErrorCode, Message: resp.getErrorMessage(status)})
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(status)
+			w.Write(append([]byte(xml.Header), body...))
+			return
+		}
 		var data any
 		if status > 399 {
 			data = newErrorResponse(status, resp.getErrorMessage(status), resp.getErrorList(status))
